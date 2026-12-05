@@ -1,8 +1,9 @@
 /**
  * ==========================================
- * マスターコントロール (Phase 1〜4 + 依頼手当 独立バトンリレー実行)
+ * マスターコントロール (Phase 1〜5 + 依頼手当 独立バトンリレー実行)
  * ★UPDATE: 重複ストッパーを撤廃し、未対応エラー全件を毎日リマインドする仕様
  * ★UPDATE: オンメモリキャッシュによる高速化 ＆ Phase異常終了時のSlack警告通知を追加
+ * ★UPDATE: Phase 5 (シフトキャンセル履歴同期・未削除監査) を追加
  * ==========================================
  */
 function runMasterShiftChecker() {
@@ -50,6 +51,7 @@ function runMasterShiftChecker() {
   runSafe(runShiftCheckerPhase3, "Phase 3 (時給・有給監査)");
   runSafe(runShiftCheckerAllowance, "Phase 3.5 (依頼手当監査)");
   runSafe(runShiftCheckerPhase4, "Phase 4 (採用くん連携監査)");
+  runSafe(runShiftCheckerPhase5_Cancel, "Phase 5 (キャンセル未削除監査)");
 
   // 2. 実行後のリストから【すべての未対応エラー】を集計してSlack通知する
   const finalLastRow = alertSheet.getLastRow();
