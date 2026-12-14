@@ -1,7 +1,9 @@
 /**
  * ============================================================================
  * 【Phase4-C_採用監査_エラー判定・出力】
- * ・① 採用枠 未反映（対応日から1日以上経過、または当日勤務なら猶予なしで即時出力）
+ * ・① 採用枠 未反映
+ *     - 当月・翌月（貼付用・1日2回更新）：前日以前対応分または当日勤務なら猶予なしで翌朝即時出力
+ *     - 翌々月以降（BQ確定シフト・更新ラグあり）：SystemData_Phase4Lag による2日連続検知で誤報防止
  * ・② 紹介枠 Wブッキング（夜間帯 20:00-21:00 の重複のみ検知・自己重複防止・2診要望除外付き）
  * ・③ 募集枠 消し忘れ（非公開/未掲載クローズ枠の除外付き）
  * ・SystemData_Phase4Lag への保存 ＆ アラートリストへのソート出力
@@ -14,6 +16,7 @@ function evaluatePhase4AdoptionAudits_(ctx) {
     sheetId,
     recruitMasterId,
     today,
+    thresholdDate,
     matchedShiftByGroup,
     confirmedShifts,
     clinicDateShifts,
@@ -29,13 +32,21 @@ function evaluatePhase4AdoptionAudits_(ctx) {
     // 拠点変更・求人取り直しの旧行として自動整理された案件はエラー対象外
     if (rec.supersededByShift) return;
 
-    if (rec.isRecentlyProcessed && rec.dateObj > today) return;
+    // 当日採用処理されたばかりの将来シフトは、貼付用・BQともに未同期のためスキップ（翌朝以降に判定）
+    if (rec.isRecentlyProcessed && rec.dateObj.getTime() > today.getTime()) return;
 
-    // 採用くんの「対応時間（または着信日）」が昨日以前、または当日勤務の場合は猶予なしで即時出力
-    const isAlreadyAged = Boolean(
-      rec.dateObj.getTime() <= today.getTime() ||
-      (rec.actionDateObj && (today.getTime() - rec.actionDateObj.getTime()) >= 24 * 60 * 60 * 1000)
-    );
+    // 当月・翌月（thresholdDate未満）は「貼付用（1日2回更新）」を参照するため、昨日以前対応なら翌朝即時出力
+    // 翌々月以降（thresholdDate以上）はBQ由来の「確定シフト（ラグあり）」を参照するため、2日連続検知を通す
+    const isPasteMasterRange = thresholdDate
+      ? (rec.dateObj.getTime() < thresholdDate.getTime())
+      : false;
+
+    const isAlreadyAged = isPasteMasterRange
+      ? Boolean(
+          rec.dateObj.getTime() <= today.getTime() ||
+          (rec.actionDateObj && rec.actionDateObj.getTime() < today.getTime())
+        )
+      : Boolean(rec.dateObj.getTime() <= today.getTime());
 
     const stableIdPart = rec.uKey ? rec.uKey : `${rec.sStr}-${rec.eStr}`;
     const matchedShift = matchedShiftByGroup.get(rec.dedupKey);

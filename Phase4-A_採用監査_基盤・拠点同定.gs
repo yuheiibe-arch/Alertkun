@@ -28,14 +28,15 @@ function runShiftCheckerPhase4() {
     locSs = getCachedSs(LOC_MASTER_ID);
     recruitSs = getCachedSs(RECRUIT_MASTER_ID);
   } catch (e) {
-    Logger.log("❌ マスタ読み込みエラー: " + e.message);
-    return;
+    // サイレントスキップを防止し、master.gs の failedPhases 経由でSlack警告を出す
+    throw new Error("マスタ読み込みエラー: " + e.message);
   }
 
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const scanStartDate = new Date(today.getTime());
   scanStartDate.setDate(scanStartDate.getDate() - 30);
+  // 当月・翌月（貼付用：1日2回更新）と翌々月以降（確定シフト：BQ由来・ラグあり）の境界日
   const thresholdDate = new Date(today.getFullYear(), today.getMonth() + 2, 1);
 
   const ALERT_HEADERS = ["転記", "項目", "勤務日", "拠点名", "診療科", "医師名", "雇用区分", "勤務時間", "エラー箇所", "対応指示", "メモ", "ユニークキー"];
@@ -51,7 +52,7 @@ function runShiftCheckerPhase4() {
   // 3. 期間ルール厳守のシフトデータ取得・構造化 [Phase4-B]
   const shiftPack = preparePhase4ShiftStructures_(pasteSs, shiftSs, scanStartDate, thresholdDate, clinicEngine.strictNormalize);
 
-  // 4. 採用くん「処理済み」シート読込 ＆ 同一識別番号のグループ統合 [Phase4-B]
+  // 4. 採用くん「処理済み」シート読込 ＆ 案件単位のグループ統合 [Phase4-B]
   const recruitPack = loadAndGroupPhase4Adoptions_(recruitSs, today, clinicEngine.identifyClinic);
   if (!recruitPack) return;
 
@@ -67,6 +68,7 @@ function runShiftCheckerPhase4() {
     sheetId: recruitPack.sheetId,
     recruitMasterId: RECRUIT_MASTER_ID,
     today: today,
+    thresholdDate: thresholdDate,
     matchedShiftByGroup: matchResult.matchedShiftByGroup,
     confirmedShifts: shiftPack.confirmedShifts,
     clinicDateShifts: shiftPack.clinicDateShifts,
