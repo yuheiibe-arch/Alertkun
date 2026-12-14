@@ -4,7 +4,7 @@
  * ★UPDATE: 亀有・北葛西の「内科」「小児科」独立計算
  * ★UPDATE: 2診目の未掲載エラー撤廃 ＆ 開院前日程の自動除外
  * ★UPDATE: 「〇〇ワクチンバックアップシフト」等のバックアップ系枠を未掲載エラーから自動除外
- * ★UPDATE: キャッシュヘルパー共用化によりデータ読込を高速化
+ * ★UPDATE: キャッシュヘルパー共用化 ＆ マスタ読込失敗時の throw 伝播対応
  * ==========================================
  */
 function runShiftCheckerPhase2_Recruit() {
@@ -22,8 +22,7 @@ function runShiftCheckerPhase2_Recruit() {
     shiftSs = getCachedSs(SHIFT_MASTER_ID);
     locSs = getCachedSs(LOC_MASTER_ID);
   } catch (e) {
-    Logger.log("❌ マスタ読み込みエラー: " + e.message);
-    return;
+    throw new Error("マスタ読み込みエラー: " + e.message);
   }
 
   const jpDays = ["日", "月", "火", "水", "木", "金", "土"];
@@ -40,7 +39,7 @@ function runShiftCheckerPhase2_Recruit() {
   const thresholdDate = new Date(today.getFullYear(), today.getMonth() + 2, 1);
   const ALERT_HEADERS = ["転記", "項目", "勤務日", "拠点名", "診療科", "医師名", "雇用区分", "勤務時間", "エラー箇所", "対応指示", "メモ", "ユニークキー"];
 
-  const EXCLUDED_CLINICS = ['院外勤務（小児科）', '嘱託医業務', '医師会業務', '【関東】バックアップシフト', '有給', '欠勤'];
+  const EXCLUDED_CLINICS = ['院外勤務（小児科）', '嘱託医業務', '医師会業務', '【関東】バックアップシフト', '有給', '有休', '欠勤'];
   const isExcludedNonClinic = (name) => {
     const s = String(name || "").trim();
     return EXCLUDED_CLINICS.includes(s) || s.includes("バックアップ");
@@ -102,6 +101,7 @@ function runShiftCheckerPhase2_Recruit() {
     actData.shifts.forEach(shift => {
       if (!shift.normClinic || isNaN(shift.startMin) || isNaN(shift.endMin)) return;
       if (isExcludedNonClinic(shift.rawClinic) || isExcludedNonClinic(shift.normClinic)) return;
+      if (/有給|有休|欠勤/.test(shift.rawClinic) || /有給|有休|欠勤/.test(shift.type)) return;
 
       const isMultiDept = shift.normClinic.includes("亀有") || shift.normClinic.includes("北葛西");
       let shiftDept = "";
@@ -192,7 +192,7 @@ function runShiftCheckerPhase2_Recruit() {
   // --- 2. 募集忘れ の検知（完全に空枠の場合） ---
   const activeClinics = Array.from(locMaster.locSystemStatus.entries())
     .filter(([name, isActive]) => isActive && !isExcludedNonClinic(name))
-    .map(([name, _]) => name);
+    .map(([name]) => name);
 
   for (let d = new Date(today.getTime()); d <= scanEndDate; d.setDate(d.getDate() + 1)) {
     const msTime = d.getTime();

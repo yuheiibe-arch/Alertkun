@@ -5,9 +5,8 @@
  * ★UPDATE: 過去年度の保存シートを無視し、対象年度(最新)のシートのみを読み込むよう修正
  * ★UPDATE: 募集シフトの「特別時給設定」を判定し、1円でも高ければ厳格にエラーを出す仕様に変更
  * ★UPDATE: 診療科、または業務内容/備考に「ワクチン」が含まれる特殊シフトは時給エラーから除外
- * ★UPDATE: 年末年始（12/29〜1/3）のみ特別時給として上限を22,000円に引き上げ（特別設定フラグ不問・22,000円超で高時給エラー）
- * ★UPDATE: 募集シフトの同日複数コマで時給エラーが潰れないよう時間帯別ユニークキーに対応（旧アーカイブ互換維持）
- * ★UPDATE: オンメモリキャッシュ共用による高速化 ＆ Phase2と重複していた死蔵Jinjer読込を整理
+ * ★UPDATE: 年末年始（12/29〜1/3）のみ特別時給として上限を22,000円に引き上げ
+ * ★UPDATE: マスタ読込失敗時の throw 伝播対応 ＆ appendAlertRowsSafe 統一
  * ==========================================
  */
 function runShiftCheckerPhase3() {
@@ -20,19 +19,14 @@ function runShiftCheckerPhase3() {
   const LOC_MASTER_ID = '14RbsDcv0nXfEwweki8-9cK3lQUg1XUuhozLNF9u2qAs';
   const ATTENDANCE_SS_ID = '1aEjphEv_63SeWQmwiOy9sx7IrMfawU01sHbKd_Ki4iA';
 
-  const openSs = (id) => (typeof getCachedSs === 'function') ? getCachedSs(id) : SpreadsheetApp.openById(id);
-  const readValues = (sh) => (typeof getCachedValues === 'function') ? getCachedValues(sh) : sh.getDataRange().getValues();
-  const readDisplayValues = (sh) => (typeof getCachedDisplayValues === 'function') ? getCachedDisplayValues(sh) : sh.getDataRange().getDisplayValues();
-
   let pasteSs, shiftSs, locSs, attSs;
   try {
-    pasteSs = openSs(PASTE_MASTER_ID);
-    shiftSs = openSs(SHIFT_MASTER_ID);
-    locSs = openSs(LOC_MASTER_ID);
-    attSs = openSs(ATTENDANCE_SS_ID);
+    pasteSs = getCachedSs(PASTE_MASTER_ID);
+    shiftSs = getCachedSs(SHIFT_MASTER_ID);
+    locSs = getCachedSs(LOC_MASTER_ID);
+    attSs = getCachedSs(ATTENDANCE_SS_ID);
   } catch (e) {
-    Logger.log("❌ マスタ読み込みエラー: " + e.message);
-    return;
+    throw new Error("マスタ読み込みエラー: " + e.message);
   }
 
   const jpDays = ["日", "月", "火", "水", "木", "金", "土"];
@@ -98,7 +92,7 @@ function runShiftCheckerPhase3() {
       const eType = sName.includes("常勤") && !sName.includes("非常勤") ? "常勤" : (sName.includes("定期非常勤") ? "定期非常勤" : "");
       if (!eType) return;
 
-      const data = readValues(sheet);
+      const data = getCachedValues(sheet);
       if (data.length < 2) return;
       const headers = data[0].map(h => String(h).replace(/[\s ]+/g, ""));
       const cName = headers.indexOf("氏名") !== -1 ? headers.indexOf("氏名") : (headers.indexOf("名前") !== -1 ? headers.indexOf("名前") : headers.indexOf("医師名"));
@@ -140,7 +134,7 @@ function runShiftCheckerPhase3() {
       const eType = sName.includes("常勤") && !sName.includes("非常勤") ? "常勤" : (sName.includes("定期非常勤") ? "定期非常勤" : "");
       if (!eType) return;
 
-      const data = readDisplayValues(sheet);
+      const data = getCachedDisplayValues(sheet);
       if (data.length < 3) return;
       const docNames = [];
       const docIds = [];
@@ -251,12 +245,12 @@ function runShiftCheckerPhase3() {
       }
 
       const isKekkin = shift.rawClinic.includes("欠勤") || shift.type.includes("欠勤");
-      const isYuku = shift.rawClinic.includes("有給") || shift.type.includes("有休") || shift.type.includes("有給");
+      const isYuku = shift.rawClinic.includes("有給") || shift.rawClinic.includes("有休") || shift.type.includes("有休") || shift.type.includes("有給");
       const maxWage = Math.max(...shift.wages);
       const actualWageStr = `￥${Math.max(maxWage, shift.wageTotal).toLocaleString()}`;
       const isWageEntered = maxWage > 0 || shift.wageTotal > 0;
 
-      // ★ 年末年始（12/29〜1/3）判定：この期間のみ特別時給上限を22,000円に設定
+      // 年末年始（12/29〜1/3）判定：この期間のみ特別時給上限を22,000円に設定
       const shiftMonth = shiftDateObj.getMonth() + 1;
       const shiftDay = shiftDateObj.getDate();
       const isNewYearPeriod = (shiftMonth === 12 && shiftDay >= 29) || (shiftMonth === 1 && shiftDay <= 3);
@@ -328,7 +322,6 @@ function runShiftCheckerPhase3() {
               isTooCheap = true;
             }
 
-            // 年末年始(12/29〜1/3)は特別時給設定フラグが無くても22,000円以下なら許容（22,000円超は下の「上限時給超過」で検知）
             if (!isNewYearPeriod && actualHourly > 0 && actualHourly > expectedHourly) {
               if (!isSpecialWage) {
                 isTooExpensive = true;
@@ -353,7 +346,7 @@ function runShiftCheckerPhase3() {
         }
       }
 
-      // ★上限時給超過チェック（年末年始は22,000円超でエラー、通常期は20,000円超かつallowedMax超でエラー）
+      // 上限時給超過チェック
       if (isNewYearPeriod) {
         if (maxWage > 22000) {
           const baseUid = `${shift.sourceSheet}_上限超過_${dateStr}_${shift.normClinic}_${docClean}`;
@@ -374,20 +367,7 @@ function runShiftCheckerPhase3() {
     const sortedValues = combined.map(item => item.val);
     const sortedBackgrounds = combined.map(item => item.bg);
 
-    if (typeof appendAlertRowsSafe === 'function') {
-      appendAlertRowsSafe(alertSheet, ALERT_HEADERS.length, sortedValues, sortedBackgrounds);
-    } else {
-      const startRow = alertSheet.getLastRow() + 1;
-      const requiredRows = startRow + sortedValues.length - 1;
-      if (alertSheet.getMaxRows() < requiredRows) {
-        alertSheet.insertRowsAfter(alertSheet.getMaxRows(), requiredRows - alertSheet.getMaxRows());
-      }
-      alertSheet.getRange(startRow, 1, sortedValues.length, ALERT_HEADERS.length)
-        .setValues(sortedValues)
-        .setBackgrounds(sortedBackgrounds)
-        .setHorizontalAlignment("left");
-      alertSheet.getRange(startRow, 1, sortedValues.length, 1).insertCheckboxes();
-    }
+    appendAlertRowsSafe(alertSheet, ALERT_HEADERS.length, sortedValues, sortedBackgrounds);
     Logger.log(`✅ ${sortedValues.length}件のエラー(時給・有休監査)を末尾に追記しました。`);
   } else {
     Logger.log("✅ 新規エラーはありませんでした。");

@@ -4,6 +4,7 @@
  * ・エントリーポイント runShiftCheckerPhase5_Cancel（master.gs から呼び出し）
  * ・時間帯3区分（午前09-13 / 午後15-18 / 夜間17-21 ※17-18被り時間）の変換
  * ・拠点名正規化キー・異体字正規化・日時比較の共通ヘルパー
+ * ★UPDATE: マスタ読込失敗時の throw 伝播対応
  * ============================================================================
  */
 
@@ -34,8 +35,7 @@ function runShiftCheckerPhase5_Cancel() {
     shiftSs = getCachedSs(SHIFT_MASTER_ID);
     locSs   = getCachedSs(LOC_MASTER_ID);
   } catch (e) {
-    Logger.log("❌ マスタ読み込みエラー: " + e.message);
-    return;
+    throw new Error("マスタ読み込みエラー: " + e.message);
   }
 
   const EXCLUDED_NON_CLINICS = ['院外勤務（小児科）', '嘱託医業務', '医師会業務', '【関東】バックアップシフト', '有給', '有休', '欠勤'];
@@ -95,10 +95,6 @@ function runShiftCheckerPhase5_Cancel() {
 
 /**
  * 時間帯の3区分（午前 / 午後 / 夜間）変換ロジック
- * ・09:00-13:00 ＝ 午前 (AM)
- * ・15:00-18:00 ＝ 午後 (PM)
- * ・17:00-21:00 ＝ 夜間 (NT)
- * ・17:00-18:00 ＝ 被り時間（15:00-18:00は午後のみ、17:00-20:00や17:55-21:00は夜間のみ）
  */
 function extractCancelAuditBands_(startMin, endMin) {
   if (isNaN(startMin) || isNaN(endMin)) return [];

@@ -1,10 +1,209 @@
 /**
  * ============================================================================
- * 🔍 拠点名・住所 100%特定検証デバッグスクリプト（完全非破壊・読取専用）
- * 1. 拠点マスタ全件の「住所登録有無」＆「M3形式（番地カット町名）での自己逆引きテスト」
- * 2. 採用くん（処理済み・紹介会社進捗）全履歴の拠点・住所同定テスト
- * 3. シフト系4シート（貼付用・確定・応募・募集）全行の拠点同定テスト
- * 4. saiyokun側のM3住所変換ロジックとの一致比較チェック
+ * 🩺 緊急診断＆検証デバッグスクリプト（完全非破壊・読取専用）
+ * 1. debugDiagnoseSlackAndTransfer()
+ *    ・Slack設定確認・トリガー確認・アラートシート状態確認
+ *    ・15:00-18:00勤務後に連続して18:00-21:00で他拠点勤務するケースの検知テスト
+ * 2. debugVerifyAllClinicIdentifications()
+ *    ・拠点名・住所 100%特定検証デバッグ（既存機能維持）
+ * ============================================================================
+ */
+
+function debugDiagnoseSlackAndTransfer() {
+  // ★Slackへ実際にテスト通知を1通送って疎通確認したい場合は true にして実行してください
+  const SEND_TEST_SLACK = false;
+
+  const startTime = Date.now();
+  Logger.log("=== 🩺 1. Slack通知設定 ＆ 15-18⇒18-21他拠点連続 診断 開始 ===");
+
+  if (typeof clearCheckerRuntimeCache === "function") {
+    clearCheckerRuntimeCache();
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  // 【診断 A】トリガー確認
+  Logger.log("\n------------------------------------------------------------");
+  Logger.log("⏰ 【診断 A】現在のプロジェクトのトリガー登録状況");
+  Logger.log("------------------------------------------------------------");
+  try {
+    const triggers = ScriptApp.getProjectTriggers();
+    if (triggers.length === 0) {
+      Logger.log("🚨 登録されているトリガーが【0件】です。（別アカウントで設定されている可能性があります）");
+    } else {
+      triggers.forEach((t, idx) => {
+        Logger.log(`  [${idx + 1}] 関数: ${t.getHandlerFunction()} | 種別: ${t.getTriggerSource()} / ${t.getEventType()}`);
+      });
+    }
+  } catch (e) {
+    Logger.log("⚠️ トリガー一覧の取得に失敗: " + e.message);
+  }
+
+  // 【診断 B】Slack Webhook URL 確認
+  Logger.log("\n------------------------------------------------------------");
+  Logger.log("💬 【診断 B】Slack通知設定（SLACK_WEBHOOK_URL）確認");
+  Logger.log("------------------------------------------------------------");
+  const webhookUrl = String(PropertiesService.getScriptProperties().getProperty('SLACK_WEBHOOK_URL') || "").trim();
+  if (!webhookUrl) {
+    Logger.log("🚨 スクリプトプロパティに SLACK_WEBHOOK_URL が設定されていません。");
+  } else {
+    const maskedUrl = webhookUrl.slice(0, 38) + "..." + webhookUrl.slice(-6);
+    Logger.log(`✅ SLACK_WEBHOOK_URL を確認しました: ${maskedUrl}`);
+    if (SEND_TEST_SLACK && typeof sendSlackAlert === "function") {
+      sendSlackAlert(1, { "デバッグ疎通テスト": 1 }, ss.getUrl(), []);
+    }
+  }
+
+  // 【診断 C】アラートリスト残存データ確認
+  Logger.log("\n------------------------------------------------------------");
+  Logger.log("📊 【診断 C】現在の『アラートリスト』シート残存データ確認");
+  Logger.log("------------------------------------------------------------");
+  const alertSheet = ss.getSheetByName("アラートリスト");
+  if (!alertSheet) {
+    Logger.log("⚠️ 『アラートリスト』シートが存在しません。");
+  } else {
+    const lastRow = alertSheet.getLastRow();
+    let validUidCount = 0;
+    const breakdown = {};
+    if (lastRow > 1) {
+      const rows = alertSheet.getRange(2, 1, lastRow - 1, 12).getValues();
+      rows.forEach(r => {
+        const item = String(r[1] || "").trim();
+        const uid = String(r[11] || "").trim();
+        if (uid) {
+          validUidCount++;
+          breakdown[item || "(項目空欄)"] = (breakdown[item || "(項目空欄)"] || 0) + 1;
+        }
+      });
+    }
+    Logger.log(`  ・シート最終行: ${lastRow}行 / Slack集計対象(L列キーあり): ${validUidCount}件`);
+    if (validUidCount > 0) {
+      Logger.log(`  ・現在の内訳: ${JSON.stringify(breakdown)}`);
+    }
+  }
+
+  // 【診断 D】15:00-18:00 ➔ 18:00-21:00 他拠点連続勤務の検知テスト
+  Logger.log("\n------------------------------------------------------------");
+  Logger.log("🚃 【診断 D】15:00-18:00 ➔ 18:00-21:00 他拠点連続勤務 検証");
+  Logger.log("------------------------------------------------------------");
+
+  const PASTE_MASTER_ID = '1cbeXWojsxNMhQUo1c6VflF5hLUJUyfuOXCFbGP5jJEA';
+  const SHIFT_MASTER_ID = '1LFVmqwJU-WQbNOuSai8k72bSK790Eq_lBZeNKmYu8co';
+  const LOC_MASTER_ID   = '14RbsDcv0nXfEwweki8-9cK3lQUg1XUuhozLNF9u2qAs';
+
+  const pasteSs = getCachedSs(PASTE_MASTER_ID);
+  const shiftSs = getCachedSs(SHIFT_MASTER_ID);
+  const locSs   = getCachedSs(LOC_MASTER_ID);
+  const locMaster = getCheckerLocationMaster(locSs);
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const currentMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+  const thresholdDate = new Date(today.getFullYear(), today.getMonth() + 2, 1);
+
+  const toPhysicalSiteKey = (normClinic) => String(normClinic || "")
+    .replace(/キャップスクリニック|CAPSクリニック|CAPS|クリニック/gi, "")
+    .replace(/[【】\(（][^【】\(（\)）]*(?:小児科|内科)[^【】\(（\)）]*[\)）]/g, "")
+    .replace(/一般内科|小児科|内科/g, "")
+    .replace(/[\s\u3000【】]+/g, "")
+    .replace(/[ヶｹ]/g, "ケ")
+    .trim();
+
+  const byDateDoc = new Map();
+
+  const collect = (sheet, sourceName) => {
+    if (!sheet) return;
+    const data = getCachedDisplayValues(sheet);
+    if (data.length < 2) return;
+    const cols = getColumnIndices(data[0], ['医籍番号', '名前', 'クリニック名', '診療科', '勤務種別', '勤務日', '勤務開始時間', '勤務終了時間']);
+
+    for (let i = 1; i < data.length; i++) {
+      const row = data[i];
+      const dateObj = parseDateToSafeDateObj(row[cols['勤務日']]);
+      if (!dateObj || dateObj < currentMonthStart) continue;
+
+      if (sourceName === "実績") {
+        if (dateObj < currentMonthStart || dateObj >= thresholdDate) continue;
+      } else if (sourceName === "確定") {
+        if (dateObj >= currentMonthStart && dateObj < thresholdDate) continue;
+      }
+
+      const rawClinic = String(row[cols['クリニック名']] || "").trim();
+      const workType = cols['勤務種別'] !== -1 ? String(row[cols['勤務種別']] || "").trim() : "";
+      const docRaw = String(row[cols['名前']] || "").trim();
+      const docClean = docRaw.replace(/\s+/g, '');
+      const docId = cols['医籍番号'] !== -1 ? String(row[cols['医籍番号']] || "").trim() : "";
+      if (!rawClinic || !docClean || docClean.includes("休館")) continue;
+      if (/有給|有休|欠勤|バックアップ|院外勤務|嘱託医|医師会|休館/.test(rawClinic) || /有給|有休|欠勤/.test(workType)) continue;
+
+      const normClinic = locMaster.normalize(rawClinic);
+      const startStr = String(row[cols['勤務開始時間']] || "").trim();
+      const endStr = String(row[cols['勤務終了時間']] || "").trim();
+      const startMin = parseTimeToMinutes(startStr);
+      let endMin = parseTimeToMinutes(endStr);
+      if (isNaN(startMin) || isNaN(endMin)) continue;
+      if (endMin < startMin && endMin !== 0) endMin += 24 * 60;
+
+      const dateStr = toYYYYMMDD(dateObj);
+      const idKey = docId ? `ID_${docId}` : `NAME_${docClean}`;
+      const key = `${dateStr}_${idKey}`;
+      if (!byDateDoc.has(key)) byDateDoc.set(key, []);
+      byDateDoc.get(key).push({
+        sourceName,
+        dateStr,
+        docRaw,
+        docClean,
+        normClinic,
+        siteKey: toPhysicalSiteKey(normClinic),
+        startStr,
+        endStr,
+        startMin,
+        endMin
+      });
+    }
+  };
+
+  collect(pasteSs.getSheetByName("貼付用"), "実績");
+  collect(shiftSs.getSheetByName("確定シフト"), "確定");
+
+  const detected = [];
+  byDateDoc.forEach(list => {
+    if (list.length < 2) return;
+    list.sort((a, b) => (a.startMin - b.startMin) || (a.endMin - b.endMin));
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const s1 = list[i], s2 = list[j];
+        if (s1.siteKey === s2.siteKey && s1.startMin === s2.startMin && s1.endMin === s2.endMin) continue;
+        const gap = s2.startMin - s1.endMin;
+        const diffSite = s1.siteKey !== s2.siteKey;
+
+        if (gap < 0) {
+          detected.push(`  🚨 [時間重複] ${s1.dateStr} | ${s1.docRaw} | ①${s1.normClinic}(${s1.startStr}-${s1.endStr}) ⇔ ②${s2.normClinic}(${s2.startStr}-${s2.endStr}) [${s1.sourceName}]`);
+        } else if (
+          diffSite &&
+          s1.endMin >= 17 * 60 + 45 && s1.endMin <= 18 * 60 + 15 &&
+          s2.startMin >= 17 * 60 + 45 && s2.startMin <= 18 * 60 + 15 &&
+          gap <= 15
+        ) {
+          detected.push(`  🚨 [15-18⇒18-21他拠点連続] ${s1.dateStr} | ${s1.docRaw} | ①${s1.normClinic}(${s1.startStr}-${s1.endStr}) ➔ ②${s2.normClinic}(${s2.startStr}-${s2.endStr}) [${s1.sourceName}]`);
+        }
+      }
+    }
+  });
+
+  if (detected.length === 0) {
+    Logger.log("ℹ️ 該当はありませんでした。");
+  } else {
+    Logger.log(`🎯 検知件数: ${detected.length} 件:`);
+    detected.sort().forEach(line => Logger.log(line));
+  }
+
+  Logger.log(`\n=== 🏁 診断完了 (${((Date.now() - startTime) / 1000).toFixed(2)}秒) ===`);
+}
+
+/**
+ * ============================================================================
+ * 🔍 拠点名・住所 100%特定検証デバッグスクリプト（既存機能維持）
  * ============================================================================
  */
 function debugVerifyAllClinicIdentifications() {
@@ -25,7 +224,6 @@ function debugVerifyAllClinicIdentifications() {
   const pasteSs   = getCachedSs(PASTE_MASTER_ID);
   const shiftSs   = getCachedSs(SHIFT_MASTER_ID);
 
-  // 業務枠（クリニックではない特殊枠）の除外定義
   const EXCLUDED_NON_CLINICS = [
     '院外勤務', '嘱託医業務', '医師会業務', 'バックアップ', '有給', '有休', '欠勤', '休館'
   ];
@@ -34,12 +232,8 @@ function debugVerifyAllClinicIdentifications() {
     return EXCLUDED_NON_CLINICS.some(ex => s.includes(ex));
   };
 
-  // Phase4-A の本番エンジンをそのまま構築
   const alertkunEngine = buildPhase4ClinicIdentifier_(locSs, EXCLUDED_NON_CLINICS);
 
-  // ------------------------------------------------------------------
-  // 比較用：saiyokun (1-B1) 側のエムスリー住所変換ロジックを再現
-  // ------------------------------------------------------------------
   const extractTownM3Style = (rawAddr) => {
     if (!rawAddr) return '';
     let s = String(rawAddr)
@@ -56,9 +250,6 @@ function debugVerifyAllClinicIdentifications() {
     return town;
   };
 
-  // ==================================================================
-  // 【TEST 1】拠点マスタ自体の健全性 ＆ M3形式（町名切り出し）逆引きテスト
-  // ==================================================================
   Logger.log("\n------------------------------------------------------------");
   Logger.log("📋 【TEST 1】拠点マスタ全行の住所登録 ＆ M3住所逆引きテスト");
   Logger.log("------------------------------------------------------------");
@@ -97,9 +288,7 @@ function debugVerifyAllClinicIdentifications() {
       continue;
     }
 
-    // ① フル住所での逆引きチェック
     const resFull = alertkunEngine.identifyClinic(rawAddr);
-    // ② エムスリー応募メールと同じ「番地以降をカットした住所＋（小児科）」形式での逆引きチェック
     const m3SimulatedInput = rawAddr.replace(/\d.*$/, '').trim() + '（小児科）';
     const resM3Sim = alertkunEngine.identifyClinic(m3SimulatedInput);
 
@@ -112,7 +301,6 @@ function debugVerifyAllClinicIdentifications() {
     }
   }
 
-  // saiyokun側の変換関数（比較用）
   const convertBySaiyokunM3 = (rawAddr) => {
     const addr = String(rawAddr || '').trim();
     const cleanAddr = addr.replace(/[（(][^）)]*(内科|小児科)[^）)]*[）)]/g, '').trim();
@@ -150,9 +338,6 @@ function debugVerifyAllClinicIdentifications() {
     reverseMismatchClinics.forEach(msg => Logger.log(msg));
   }
 
-  // ==================================================================
-  // 共通スキャン関数（ユニークな表記をすべて集めて特定テスト）
-  // ==================================================================
   const inspectSheetClinicColumn = (label, sheet, targetColKeywords) => {
     if (!sheet) {
       Logger.log(`⚠️ [${label}] シートが見つかりません`);
@@ -175,7 +360,7 @@ function debugVerifyAllClinicIdentifications() {
       return;
     }
 
-    const uniqueRawCounts = new Map(); // rawStr -> { count, sampleRow }
+    const uniqueRawCounts = new Map();
     let totalValidRows = 0;
 
     for (let r = 1; r < data.length; r++) {
@@ -198,12 +383,9 @@ function debugVerifyAllClinicIdentifications() {
       if (!res.resolved) {
         unresolvedList.push(`  ❌ 未特定: "${rawVal}" (${info.count}行, 例:行${info.sampleRow})`);
       } else {
-        // 元の文字列と正規記載が異なる「住所表記・揺れ表記」の変換結果を一覧用に収集
         if (rawVal.replace(/[\s ]+/g, '') !== res.formal) {
           resolvedSamples.push({ raw: rawVal, formal: res.formal, count: info.count });
         }
-
-        // もし都道府県や市区郡を含む「住所らしき文字列」なら、saiyokun側の変換結果とも突き合わせる
         if (/[都道府県市区町村]/.test(rawVal) && !rawVal.includes('千葉ニュータウン')) {
           const saiyoConverted = convertBySaiyokunM3(rawVal);
           if (!saiyoConverted || saiyoConverted !== res.formal) {
@@ -239,9 +421,6 @@ function debugVerifyAllClinicIdentifications() {
     }
   };
 
-  // ==================================================================
-  // 【TEST 2】採用くん（処理済み・紹介会社進捗）全履歴スキャン
-  // ==================================================================
   let saiyoArchiveSheet = null;
   recruitSs.getSheets().forEach(s => {
     if (s.getSheetId() == '1155146432' || s.getName().includes("処理済み")) saiyoArchiveSheet = s;
@@ -249,9 +428,6 @@ function debugVerifyAllClinicIdentifications() {
   inspectSheetClinicColumn("採用くん：処理済みシート（全履歴）", saiyoArchiveSheet, ["拠点名", "拠点"]);
   inspectSheetClinicColumn("採用くん：紹介会社進捗シート", recruitSs.getSheetByName("紹介会社進捗"), ["拠点名", "拠点"]);
 
-  // ==================================================================
-  // 【TEST 3】シフト系4シート（貼付用・確定・応募・募集）全行スキャン
-  // ==================================================================
   inspectSheetClinicColumn("貼付マスタ：貼付用（実績）", pasteSs.getSheetByName("貼付用"), ["クリニック名", "拠点名"]);
   inspectSheetClinicColumn("シフトマスタ：確定シフト", shiftSs.getSheetByName("確定シフト"), ["クリニック名", "拠点名"]);
   inspectSheetClinicColumn("シフトマスタ：応募シフト", shiftSs.getSheetByName("応募シフト"), ["クリニック名", "拠点名"]);

@@ -3,7 +3,7 @@
  * シフトチェッカー Phase 2: 定期・常勤漏れ＆有給漏れ検知
  * ★UPDATE: 定期非常勤も休館日の場合は「欠勤シフト」を必須とするルールに変更
  * ★UPDATE: Jinjer有給未反映エラーに2日連続検知（タイムラグ猶予）を導入
- * ★UPDATE: キャッシュヘルパー共用化によりデータ読込を高速化
+ * ★UPDATE: キャッシュヘルパー共用化 ＆ マスタ読込失敗時の throw 伝播対応
  * ==========================================
  */
 function runShiftCheckerPhase2() {
@@ -24,8 +24,7 @@ function runShiftCheckerPhase2() {
     attSs = getCachedSs(ATTENDANCE_SS_ID);
     recruitSs = getCachedSs(RECRUIT_MASTER_ID);
   } catch (e) {
-    Logger.log("❌ マスタ読み込みエラー: " + e.message);
-    return;
+    throw new Error("マスタ読み込みエラー: " + e.message);
   }
 
   const jpDays = ["日", "月", "火", "水", "木", "金", "土"];
@@ -138,7 +137,7 @@ function runShiftCheckerPhase2() {
     if (pData.length > 1) {
       const pCols = getColumnIndices(pData[0], ['対象日', '医師名', '対象開始時間', '対象終了時間', '対応有無']);
       for (let i = 1; i < pData.length; i++) {
-        if (!String(pData[i][pCols['対応有無']]).includes("済")) continue;
+        if (pCols['対応有無'] === -1 || !String(pData[i][pCols['対応有無']]).includes("済")) continue;
         const dateObj = parseDateToSafeDateObj(pData[i][pCols['対象日']]);
         if (!dateObj || dateObj < scanStartDate) continue;
 
